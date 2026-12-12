@@ -202,8 +202,12 @@
             if (e.type !== 'complite' || !e.data || !e.data.movie) return;
 
             var id = e.data.movie.id;
-            log('открылась карточка', id, 'в плане:', !!plan[id], 'из ряда:', fromRow);
-            if (!fromRow || !plan[id]) return;
+            // Карточка, по которой нажали, лежит в Activity.active().card — это тот самый объект из нашего ряда
+            var act = Lampa.Activity.active();
+            var src = act && act.card;
+            var viaCard = !!(src && src.__resume && src.id === id);
+            log('открылась карточка', id, 'в плане:', !!plan[id], 'по объекту:', viaCard, 'по DOM:', fromRow, 'card у активности:', !!src);
+            if (!plan[id] || !(viaCard || fromRow)) return;
 
             fromRow = false;
             pending = { id: id, season: plan[id].season, episode: plan[id].episode, tries: 0 };
