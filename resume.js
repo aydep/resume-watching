@@ -160,7 +160,8 @@
     /* ---------- запуск по нажатию ---------- */
 
     var plan = {};           // id карточки -> {season, episode}, заполняется при сборке ряда
-    var fromRow = false;     // последнее нажатие было в нашем ряду
+    var fromRow = false;     // последнее нажатие было в нашем ряду (по разметке)
+    var openedId = null;     // id карточки, открытой из нашего ряда (по объекту)
 
     function log() {
         var a = ['[resume]'].concat([].slice.call(arguments));
@@ -172,28 +173,53 @@
         return line.find('.items-line__title').first().text().indexOf(ROW_TITLE) >= 0;
     }
 
-    // нажатие на карточку: запоминаем, что оно из нашего ряда
+    // Нажатие на карточку: запоминаем, что оно из нашего ряда.
+    // hover:focus / hover:enter в Лампе не всплывают, поэтому $(document).on(...)
+    // их не видит. Ловим на фазе погружения.
     function watchClicks() {
-        $(document).on('hover:focus', '.card', function () {
-            fromRow = inOurRow(this);
-        });
-        $(document).on('hover:enter', '.card', function () {
-            fromRow = inOurRow(this);
-            log('нажатие на карточку, из нашего ряда:', fromRow);
+        function handler(name) {
+            return function (e) {
+                var card = e.target && e.target.closest && e.target.closest('.card');
+                if (!card) return;
+                fromRow = inOurRow(card);
+                if (name === 'enter') log('нажатие на карточку, из нашего ряда:', fromRow);
+            };
+        }
+        document.addEventListener('hover:focus', handler('focus'), true);
+        document.addEventListener('hover:enter', handler('enter'), true);
+
+        // Карточка открывается с объектом из нашего ряда. На этапе init он ещё наш:
+        // к событию full/complite Лампа заменяет Activity.active().card данными TMDB
+        // и метка __resume теряется.
+        Lampa.Listener.follow('activity', function (e) {
+            if (e.type !== 'init' || e.component !== 'full' || !e.object) return;
+            var card = e.object.card;
+            openedId = card && card.__resume ? card.id : null;
         });
     }
 
     function textOf(el) { return $(el).text().replace(/\s+/g, ' ').trim(); }
 
-    // найти кнопку «Онлайн» на карточке (плагины называют её по-разному)
+    // найти кнопку «Онлайн» на карточке (плагины называют её по-разному).
+    // Кнопку Shots пропускаем: у неё тоже есть класс view--online, но это не источник.
     function findOnlineButton(root) {
-        var btn = root.find('.view--online, .lampac--button, .online--button').filter('.selector').eq(0);
+        var buttons = root.find('.full-start__button, .full-start-new__button, .selector')
+            .filter('.selector')
+            .not('.hide, .shots-view-button');
+
+        var btn = buttons.filter('.lampac--button, .online--button, [class*="_online"]').eq(0);
         if (btn.length) return btn;
-        root.find('.full-start__button.selector, .full-start-new__button.selector, .selector').each(function () {
+
+        btn = buttons.filter('.view--online').eq(0);
+        if (btn.length) return btn;
+
+        buttons.each(function () {
             var t = textOf(this).toLowerCase();
-            if (/онлайн|online|смотреть/.test(t)) { btn = $(this); return false; }
+            if (/онлайн|online/.test(t)) { btn = $(this); return false; }
         });
-        return btn;
+        if (btn.length) return btn;
+
+        return buttons.filter('.button--play').eq(0);
     }
 
     // карточка открылась -> жмём «Онлайн»
@@ -202,14 +228,12 @@
             if (e.type !== 'complite' || !e.data || !e.data.movie) return;
 
             var id = e.data.movie.id;
-            // Карточка, по которой нажали, лежит в Activity.active().card — это тот самый объект из нашего ряда
-            var act = Lampa.Activity.active();
-            var src = act && act.card;
-            var viaCard = !!(src && src.__resume && src.id === id);
-            log('открылась карточка', id, 'в плане:', !!plan[id], 'по объекту:', viaCard, 'по DOM:', fromRow, 'card у активности:', !!src);
+            var viaCard = openedId !== null && String(openedId) === String(id);
+            log('открылась карточка', id, 'в плане:', !!plan[id], 'по объекту:', viaCard, 'по DOM:', fromRow);
             if (!plan[id] || !(viaCard || fromRow)) return;
 
             fromRow = false;
+            openedId = null;
             pending = { id: id, season: plan[id].season, episode: plan[id].episode, tries: 0 };
 
             setTimeout(function () {
