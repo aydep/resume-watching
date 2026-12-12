@@ -23,6 +23,7 @@
 
     var pending = null;      // {id, season, episode, tries}
 
+
     /* ---------- данные таймлайна ---------- */
 
     // key вида tv_123 / movie_456 (см. Timeline.link). Источники кроме tmdb/cub пропускаем.
@@ -124,6 +125,7 @@
                 if (res) {
                     res.card.source = 'tmdb';
                     res.card.__resume = { season: res.season, episode: res.episode, percent: res.percent };
+                    plan[res.card.id] = { season: res.season, episode: res.episode };
                     out[i] = res.card;
                 }
                 if (--left === 0) callback(out.filter(Boolean).slice(0, MAX_ITEMS));
@@ -157,64 +159,119 @@
 
     /* ---------- запуск по нажатию ---------- */
 
-    // карточка нажата в нашем ряду -> запоминаем, что нужно запустить
-    function watchClicks() {
-        $(document).on('hover:enter', '.card', function (e) {
-            var el = e.currentTarget;
-            var data = el.card_data || ($(el).data && $(el).data('card'));
-            var r = data && data.__resume;
-            if (!r) return;
+    var plan = {};           // id карточки -> {season, episode}, заполняется при сборке ряда
+    var fromRow = false;     // последнее нажатие было в нашем ряду
 
-            pending = { id: data.id, season: r.season, episode: r.episode, tries: 0 };
-            if (r.season) Lampa.Noty.show('S' + r.season + ' · серия ' + r.episode);
+    function log() {
+        var a = ['[resume]'].concat([].slice.call(arguments));
+        console.log.apply(console, a);
+    }
+
+    function inOurRow(el) {
+        var line = $(el).closest('.items-line');
+        return line.find('.items-line__title').first().text().indexOf(ROW_TITLE) >= 0;
+    }
+
+    // нажатие на карточку: запоминаем, что оно из нашего ряда
+    function watchClicks() {
+        $(document).on('hover:focus', '.card', function () {
+            fromRow = inOurRow(this);
         });
+        $(document).on('hover:enter', '.card', function () {
+            fromRow = inOurRow(this);
+            log('нажатие на карточку, из нашего ряда:', fromRow);
+        });
+    }
+
+    function textOf(el) { return $(el).text().replace(/\s+/g, ' ').trim(); }
+
+    // найти кнопку «Онлайн» на карточке (плагины называют её по-разному)
+    function findOnlineButton(root) {
+        var btn = root.find('.view--online, .lampac--button, .online--button').filter('.selector').eq(0);
+        if (btn.length) return btn;
+        root.find('.full-start__button.selector, .full-start-new__button.selector, .selector').each(function () {
+            var t = textOf(this).toLowerCase();
+            if (/онлайн|online|смотреть/.test(t)) { btn = $(this); return false; }
+        });
+        return btn;
     }
 
     // карточка открылась -> жмём «Онлайн»
     function watchFull() {
         Lampa.Listener.follow('full', function (e) {
-            if (e.type !== 'complite' || !pending) return;
-            if (!e.data || !e.data.movie || e.data.movie.id !== pending.id) return;
+            if (e.type !== 'complite' || !e.data || !e.data.movie) return;
+
+            var id = e.data.movie.id;
+            log('открылась карточка', id, 'в плане:', !!plan[id], 'из ряда:', fromRow);
+            if (!fromRow || !plan[id]) return;
+
+            fromRow = false;
+            pending = { id: id, season: plan[id].season, episode: plan[id].episode, tries: 0 };
 
             setTimeout(function () {
-                var btn = e.object.activity.render().find('.view--online').eq(0);
+                var root = e.object.activity.render();
+                var btn = findOnlineButton(root);
+                log('кнопка «Онлайн» найдена:', btn.length);
                 if (btn.length) btn.trigger('hover:enter');
-                else pending = null; // нет онлайн-плагина — остаёмся на карточке
-            }, 300);
+                else {
+                    Lampa.Noty.show('Не нашёл кнопку «Онлайн» на карточке');
+                    pending = null;
+                }
+            }, 400);
         });
     }
 
-    // Ждём появления списка серий и нажимаем нужную.
+    // Серия в списке: «S2 / Серия 5», «5 серия», «Серия 5», «Episode 5», «S02E05»
+    function matchEpisode(text, season, episode) {
+        var m = /S\s*(\d+)\s*[^\d]{0,15}?(\d+)/i.exec(text) || /S(\d+)E(\d+)/i.exec(text);
+        if (m) return +m[1] === season && +m[2] === episode;
+
+        // без сезона в названии (плагин показал только выбранный сезон)
+        m = /(?:^|\D)(\d+)\s*(?:сери|ep)/i.exec(text) || /(?:сери[яи]|episode|эпизод)\s*(\d+)/i.exec(text);
+        return !!m && +m[1] === episode;
+    }
+
+    // Ждём список источника/серий и нажимаем нужную.
     function pollEpisodes() {
+        var lastComp = '';
         setInterval(function () {
             if (!pending) return;
 
             var act = Lampa.Activity.active();
-            if (!act || act.component !== 'online') return;
+            if (!act || act.component === 'full' || act.component === 'main') return;
 
-            if (++pending.tries > 60) { pending = null; return; } // ~30 сек
+            if (act.component !== lastComp) { lastComp = act.component; log('экран:', act.component); }
 
-            var items = act.activity.render().find('.online.selector.video--stream');
+            if (++pending.tries > 80) {
+                Lampa.Noty.show('Не удалось найти серию автоматически');
+                log('таймаут');
+                pending = null;
+                return;
+            }
+
+            var root = act.activity.render();
+            var items = root.find('.selector').filter(function () {
+                var t = textOf(this);
+                return t && t.length < 200 && !$(this).closest('.head, .menu, .navigation-bar').length;
+            });
             if (!items.length) return;
 
-            var p = pending;
-            var target = null;
+            var p = pending, target = null;
 
             if (p.season) {
                 items.each(function () {
-                    var t = $(this).find('.online__title').text();
-                    var m = /S\s*(\d+)\D+?(\d+)/i.exec(t);
-                    if (m && +m[1] === p.season && +m[2] === p.episode) { target = this; return false; }
+                    if (matchEpisode(textOf(this), p.season, p.episode)) { target = this; return false; }
                 });
-                // плагин показывает только выбранный сезон; если нужной серии нет — не запускаем наугад
                 if (!target) {
-                    if (p.tries > 8) { Lampa.Noty.show('Серия S' + p.season + 'E' + p.episode + ' не найдена в списке'); pending = null; }
+                    if (p.tries === 20) log('серия не найдена среди:', items.map(function () { return textOf(this).slice(0, 40); }).get());
                     return;
                 }
             } else {
-                target = items.get(0); // фильм: первый вариант
+                target = root.find('.video--stream, .videos__item, .online.selector').get(0);
+                if (!target) return;
             }
 
+            log('нажимаю:', textOf(target).slice(0, 60));
             pending = null;
             $(target).trigger('hover:enter');
         }, 500);
